@@ -40,19 +40,10 @@ bun run start
 
 The production server also requires Redis and `KV_URL`.
 
-## Styling
+## Notes
 
-The UI uses Tailwind CSS 4 and local React components in `app/components`.
-`app/styles.css` contains the original reader's colors, font stacks, shadows,
-and responsive breakpoints; `ui.tsx` provides the shared headings, text, badges,
-and navigation indicator. There is no Chakra, Emotion, or Framer Motion runtime.
-
-React 19 is required: React 18's document hydration failed when the in-app browser
-inserted its sidebar element, replacing the document and discarding its styles.
-The server now streams React's markup directly, without an Emotion transform.
-
-`bun run test:production` builds the app and imports every emitted server bundle
-with Bun in production mode. This checks package exports using the deployment
-runtime rather than Vite's development resolver. The streaming handler explicitly
-imports `react-dom/server.node` because React 19's Bun entry exposes Web Streams
-instead of `renderToPipeableStream`.
+The UI uses Tailwind CSS 4; `app/styles.css` holds the palette, fonts, and
+breakpoints. `app/entry.server.tsx` imports `react-dom/server.node` because
+React 19's Bun entry exposes Web Streams instead of `renderToPipeableStream`;
+`bun run test:production` imports every emitted server bundle with Bun to catch
+that kind of runtime-only export problem.
