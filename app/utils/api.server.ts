@@ -79,7 +79,7 @@ export async function getOgImageUrlFromUrl(url: string): Promise<string | null> 
         element(el) {
           const tag = el.getAttribute("property") || el.getAttribute("name");
           const content = el.getAttribute("content");
-          if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] ??= new URL(content, url).href;
+          if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] = new URL(content, url).href;
         },
       })
       .on("head", { element: (el) => el.onEndTag(() => void (headClosed = true)) })
