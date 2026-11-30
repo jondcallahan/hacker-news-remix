@@ -79,7 +79,7 @@ export default function HeroImage({ story }: { story: Item }) {
   const placeholder = btoa(getOGImagePlaceholderContent(new URL(storyUrl).hostname));
   return (
     <div ref={frameRef} className={`relative w-full bg-white ${expanded && tweet ? "" : "h-[150px] sm:h-[300px]"}`}>
-      <a href={storyUrl} className="block size-full">
+      <a href={storyUrl} className="block size-full" aria-label={tweet ? undefined : `Preview of ${story.title}`}>
         {tweet ? (
           <img
             src={tweet.src}
@@ -91,11 +91,14 @@ export default function HeroImage({ story }: { story: Item }) {
           />
         ) : (
           <div className="size-full bg-cover bg-center" style={{ backgroundImage: `url("data:image/svg+xml;base64,${placeholder}")` }}>
+            {/* If the host's image fails, even before hydration, hide it and keep the placeholder. */}
             {(!tweetUrl || failed) && (
-              <iframe
-                title={`Preview of ${story.title}`}
-                src={`/api/ogimage-frame?url=${encodeURIComponent(storyUrl)}`}
-                className="size-full bg-transparent"
+              <img
+                src={`/api/ogImage?redirect&url=${encodeURIComponent(storyUrl)}`}
+                alt=""
+                className="size-full object-cover"
+                ref={(img) => void (img?.complete && !img.naturalWidth && (img.hidden = true))}
+                onError={(e) => (e.currentTarget.hidden = true)}
               />
             )}
           </div>
