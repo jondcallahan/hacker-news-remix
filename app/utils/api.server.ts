@@ -67,6 +67,12 @@ export async function fetchAllKids(id: string): Promise<Item | null> {
 
 const IMAGE_TAGS = ["og:image", "og:image:url", "twitter:image", "twitter:image:src"];
 
+// HTMLRewriter returns attributes as written, so `&amp;` in a URL must be decoded.
+const decodeEntities = (value: string) =>
+  value.replace(/&(?:(amp)|#(\d+)|#x([\da-f]+));/gi, (_, amp, dec, hex) =>
+    amp ? "&" : String.fromCodePoint(dec ? Number(dec) : parseInt(hex, 16)),
+  );
+
 /** Finds a page's preview image, in IMAGE_TAGS priority order, streaming only as much of the page as needed. */
 export async function getOgImageUrlFromUrl(url: string): Promise<string | null> {
   try {
@@ -79,7 +85,7 @@ export async function getOgImageUrlFromUrl(url: string): Promise<string | null> 
         element(el) {
           const tag = el.getAttribute("property") || el.getAttribute("name");
           const content = el.getAttribute("content");
-          if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] = new URL(content, url).href;
+          if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] = new URL(decodeEntities(content), url).href;
         },
       })
       .on("head", { element: (el) => el.onEndTag(() => void (headClosed = true)) })

@@ -11,7 +11,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
   const url = params.get("url");
   if (!url) return new Response(null, { status: 400 });
 
-  const imageUrl: string | null = await getOrSetToCache(`ogimage:${url}`, () => getOgImageUrlFromUrl(url), DAY);
+  const imageUrl: string | null = await getOrSetToCache(`og-image:${url}`, () => getOgImageUrlFromUrl(url), DAY);
   // Story heroes ask for a redirect, so browsers load the image straight from its host.
   if (imageUrl && params.has("redirect")) {
     return new Response(null, {
