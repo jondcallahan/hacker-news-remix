@@ -1,63 +1,10 @@
 import { getOrSetToCache } from "./caching.server";
-import { getRelativeTimeString } from "./time";
-
-// Fetch with retry logic using Bun's native fetch
-// Bun's fetch has built-in connection pooling and keep-alive by default
-async function fetchWithRetry(
-  url: string,
-  options: RequestInit & {
-    retry?: number;
-    retryDelay?: number;
-    timeout?: number;
-  } = {}
-) {
-  const {
-    retry = 3,
-    retryDelay = 300,
-    timeout = 10000,
-    ...fetchOptions
-  } = options;
-
-  for (let i = 0; i <= retry; i++) {
-    const startTime = Date.now();
-    try {
-      const response = await fetch(url, {
-        ...fetchOptions,
-        signal: AbortSignal.timeout(timeout),
-      });
-
-      // Log slow responses for performance monitoring
-      const responseTime = Date.now() - startTime;
-      if (responseTime > 1000) {
-        console.warn(`Slow response: ${url} took ${responseTime}ms`);
-      }
-
-      // Return if successful or last retry
-      if (response.ok || i === retry) {
-        return response;
-      }
-
-      // Retry on specific status codes (408, 413, 429, 500, 502, 503, 504)
-      if ([408, 413, 429, 500, 502, 503, 504].includes(response.status)) {
-        await Bun.sleep(retryDelay * Math.min(i + 1, 3)); // Exponential backoff with cap
-        continue;
-      }
-
-      return response;
-    } catch (error) {
-      if (i === retry) throw error;
-      await Bun.sleep(retryDelay * Math.min(i + 1, 3));
-    }
-  }
-
-  throw new Error("Max retries reached");
-}
 
 export type Item = {
   by: string;
   descendants: number;
   id: number;
-  kids?: number[] | Item[]; // Could be IDs or loaded items
+  kids?: number[] | Item[]; // IDs until fetchAllKids loads them
   score: number;
   time: number;
   relativeTime?: string;
@@ -69,162 +16,87 @@ export type Item = {
   deleted?: boolean;
 };
 
-export const getItem = async (id: string): Promise<Item | null> => {
-  const item = await getOrSetToCache(`item:${id}`, async () => {
+const RETRY_STATUSES = [408, 413, 429, 500, 502, 503, 504];
+
+async function fetchWithRetry(url: string, retry = 3, timeout = 10_000): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
     try {
-      const response = await fetchWithRetry(
-        `https://hacker-news.firebaseio.com/v0/item/${id}.json`,
-      );
-
-      const data = await response.json() as Item;
-
-      // Calculate relative time server side to prevent rendering 1 second ago on server and 2 seconds ago on client
-      // This fixes a react hydration error
-      data.relativeTime = getRelativeTimeString(data.time * 1_000);
-
-      return data;
+      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
+      if (response.ok || attempt === retry || !RETRY_STATUSES.includes(response.status)) return response;
     } catch (error) {
-      console.error(`Failed to fetch item ${id}:`, error);
-      return null;
+      if (attempt === retry) throw error;
     }
-  });
-
-  return item;
-};
-
-export const getTopStories = async (limit: number): Promise<Item[] | null> => {
-  const key = "/v0/topstories";
-
-  return getOrSetToCache(key, async () => {
-    try {
-      const response = await fetchWithRetry(
-        "https://hacker-news.firebaseio.com/v0/topstories.json",
-      );
-
-      const topStoryIds = await response.json() as number[];
-
-      return Promise.all(
-        topStoryIds.slice(0, limit).map((id: number) => {
-          return getItem(id.toString());
-        }),
-      );
-    } catch (error) {
-      console.error("Failed to fetch top stories:", error);
-      return null;
-    }
-  });
-};
-
-// Recursively fetch all comments for a story (might be slow for large stories)
-export const fetchAllKids = async (id: string) => {
-  const item = await getItem(id);
-
-  if (!item || !item.kids || item.kids.length === 0) {
-    return item;
+    await Bun.sleep(300 * Math.min(attempt + 1, 3));
   }
+}
 
-  // Convert to array of IDs if needed
-  const kidIds = item.kids.map((kid) => typeof kid === "number" ? kid : kid.id);
+const relativeTime = new Intl.RelativeTimeFormat("en-us", { numeric: "auto" });
+const DAY = 86400;
+const units: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", DAY * 365], ["month", DAY * 30], ["week", DAY * 7], ["day", DAY], ["hour", 3600], ["minute", 60], ["second", 1],
+];
 
-  // Fetch all comments in parallel without limiting the number
-  const fetchedKids = await Promise.all(
-    kidIds.map(async (kidId) => {
-      // Recursively fetch each comment and its children
-      return fetchAllKids(kidId.toString());
-    }),
+// Formatted on the server so the client hydrates the same "N minutes ago".
+function getRelativeTimeString(seconds: number) {
+  const delta = Math.round(seconds - Date.now() / 1000);
+  const [unit, size] = units.find(([, size]) => Math.abs(delta) >= size) ?? units[6];
+  return relativeTime.format(Math.floor(delta / size), unit);
+}
+
+export const getItem = (id: string): Promise<Item | null> =>
+  getOrSetToCache(`item:${id}`, async () => {
+    const item = (await (await fetchWithRetry(`https://hacker-news.firebaseio.com/v0/item/${id}.json`)).json()) as Item;
+    item.relativeTime = getRelativeTimeString(item.time);
+    return item;
+  });
+
+export const getTopStories = (limit: number): Promise<(Item | null)[] | null> =>
+  getOrSetToCache("/v0/topstories", async () => {
+    const ids = (await (await fetchWithRetry("https://hacker-news.firebaseio.com/v0/topstories.json")).json()) as number[];
+    return Promise.all(ids.slice(0, limit).map((id) => getItem(String(id))));
+  });
+
+/** Fetches an item with its whole comment tree. */
+export async function fetchAllKids(id: string): Promise<Item | null> {
+  const item = await getItem(id);
+  if (!item?.kids?.length) return item;
+  const kids = await Promise.all(item.kids.map((kid) => fetchAllKids(String(typeof kid === "number" ? kid : kid.id))));
+  item.kids = kids.filter((kid): kid is Item => kid != null);
+  return item;
+}
+
+const IMAGE_TAGS = ["og:image", "og:image:url", "twitter:image", "twitter:image:src"];
+
+// HTMLRewriter returns attributes as written, so `&amp;` in a URL must be decoded.
+const decodeEntities = (value: string) =>
+  value.replace(/&(?:(amp)|#(\d+)|#x([\da-f]+));/gi, (_, amp, dec, hex) =>
+    amp ? "&" : String.fromCodePoint(dec ? Number(dec) : parseInt(hex, 16)),
   );
 
-  // Update the item with fetched comments
-  item.kids = fetchedKids.filter(Boolean) as Item[];
-
-  return item;
-};
-
-// Stream og:image extraction with early exit
-// Reads HTML in chunks and stops as soon as og:image is found
+/** Finds a page's preview image, in IMAGE_TAGS priority order, streaming only as much of the page as needed. */
 export async function getOgImageUrlFromUrl(url: string): Promise<string | null> {
   try {
-    const response = await fetchWithRetry(url, {
-      timeout: 5000,
-      retry: 2,
-    });
-
-    if (!response.ok || !response.body) {
-      return null;
-    }
-
-    // Cast a wide net for og:image, any of these can be used but they are in priority order
-    const imgUrls: Record<string, string> = {
-      "og:image": "",
-      "og:image:url": "",
-      "twitter:image": "",
-      "twitter:image:src": "",
-    };
-
-    let foundImage = false;
+    const response = await fetchWithRetry(url, 2, 5000);
+    if (!response.ok || !response.body) return null;
+    const found: Record<string, string> = {};
     let headClosed = false;
-
-    const rewriter = new HTMLRewriter().on("meta[property], meta[name]", {
-      element(el) {
-        const property = el.getAttribute("property") || el.getAttribute("name");
-        let content = el.getAttribute("content");
-
-        if (property && content && property in imgUrls) {
-          // Handle relative URLs
-          if (!content.startsWith("http")) {
-            content = new URL(content, url).href;
-          }
-          imgUrls[property] = content;
-
-          // Mark that we found an image (prioritize og:image)
-          if (property === "og:image" || property === "og:image:url") {
-            foundImage = true;
-          }
-        }
-      },
-    });
-
-    // Stream chunks and stop when we find og:image or reach </head>
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-
-    try {
-      while (!foundImage && !headClosed) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-
-        // Check if we've reached the closing </head> tag
-        if (buffer.includes("</head>")) {
-          headClosed = true;
-        }
-
-        // Process accumulated buffer through HTMLRewriter
-        const mockResponse = new Response(buffer);
-        const transformed = rewriter.transform(mockResponse);
-
-        // Consume the transformed response to trigger element handlers
-        await transformed.arrayBuffer();
-
-        // Early exit if we found og:image or closed </head>
-        if (foundImage || headClosed) {
-          break;
-        }
-      }
-    } finally {
-      // Cancel the reader to stop downloading
-      await reader.cancel();
+    const page = new HTMLRewriter()
+      .on("meta[property], meta[name]", {
+        element(el) {
+          const tag = el.getAttribute("property") || el.getAttribute("name");
+          const content = el.getAttribute("content");
+          if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] = new URL(decodeEntities(content), url).href;
+        },
+      })
+      .on("head", { element: (el) => el.onEndTag(() => void (headClosed = true)) })
+      .transform(response);
+    // Stop downloading once an Open Graph image turns up or the <head> ends.
+    const reader = page.body!.getReader();
+    while (!headClosed && !found["og:image"] && !found["og:image:url"]) {
+      if ((await reader.read()).done) break;
     }
-
-    return (
-      imgUrls["og:image"] ||
-      imgUrls["og:image:url"] ||
-      imgUrls["twitter:image"] ||
-      imgUrls["twitter:image:src"] ||
-      null
-    );
+    await reader.cancel();
+    return IMAGE_TAGS.map((tag) => found[tag]).find(Boolean) ?? null;
   } catch (error) {
     console.error(`Failed to fetch OG image from ${url}:`, error);
     return null;
