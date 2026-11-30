@@ -92,7 +92,11 @@ export default function HeroImage({ story }: { story: Item }) {
         ) : (
           <div className="size-full bg-cover bg-center" style={{ backgroundImage: `url("data:image/svg+xml;base64,${placeholder}")` }}>
             {(!tweetUrl || failed) && (
-              <img src={`/api/ogImage?url=${encodeURIComponent(storyUrl)}`} alt={`Preview of ${story.title}`} className="size-full object-cover" />
+              <iframe
+                title={`Preview of ${story.title}`}
+                src={`/api/ogimage-frame?url=${encodeURIComponent(storyUrl)}`}
+                className="size-full bg-transparent"
+              />
             )}
           </div>
         )}

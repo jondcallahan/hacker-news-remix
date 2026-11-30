@@ -17,7 +17,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
       })
     : undefined;
 
-  if (!image?.ok || !image.headers.get("content-type")?.startsWith("image/")) {
+  if (!image) {
     return new Response(getOGImagePlaceholderContent(new URL(url).hostname), {
       headers: { "Content-Type": "image/svg+xml", "Cache-Control": `public, max-age=${DAY}` },
     });
