@@ -67,22 +67,14 @@ export async function fetchAllKids(id: string): Promise<Item | null> {
 
 const IMAGE_TAGS = ["og:image", "og:image:url", "twitter:image", "twitter:image:src"];
 
-/** Finds a page's preview image, in IMAGE_TAGS priority order, reading only its <head>. */
+/** Finds a page's preview image, in IMAGE_TAGS priority order, streaming only as much of the page as needed. */
 export async function getOgImageUrlFromUrl(url: string): Promise<string | null> {
   try {
     const response = await fetchWithRetry(url, 2, 5000);
     if (!response.ok || !response.body) return null;
-    let head = "";
-    const decoder = new TextDecoder();
-    const reader = response.body.getReader();
-    while (!head.includes("</head>")) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      head += decoder.decode(value, { stream: true });
-    }
-    await reader.cancel(); // Skip downloading the rest of the page.
     const found: Record<string, string> = {};
-    await new HTMLRewriter()
+    let headClosed = false;
+    const page = new HTMLRewriter()
       .on("meta[property], meta[name]", {
         element(el) {
           const tag = el.getAttribute("property") || el.getAttribute("name");
@@ -90,8 +82,14 @@ export async function getOgImageUrlFromUrl(url: string): Promise<string | null> 
           if (tag && content && IMAGE_TAGS.includes(tag)) found[tag] ??= new URL(content, url).href;
         },
       })
-      .transform(new Response(head))
-      .text();
+      .on("head", { element: (el) => el.onEndTag(() => void (headClosed = true)) })
+      .transform(response);
+    // Stop downloading once an Open Graph image turns up or the <head> ends.
+    const reader = page.body!.getReader();
+    while (!headClosed && !found["og:image"] && !found["og:image:url"]) {
+      if ((await reader.read()).done) break;
+    }
+    await reader.cancel();
     return IMAGE_TAGS.map((tag) => found[tag]).find(Boolean) ?? null;
   } catch (error) {
     console.error(`Failed to fetch OG image from ${url}:`, error);
