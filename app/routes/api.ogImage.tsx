@@ -20,7 +20,12 @@ export async function loader({ request }: LoaderFunctionArgs) {
     });
   }
   const image = imageUrl
-    ? await fetch(imageUrl, { headers: { Accept: request.headers.get("Accept") || "image/*" } }).catch((error) => {
+    ? await fetch(imageUrl, {
+        headers: {
+          Accept: request.headers.get("Accept") || "image/*",
+          "If-None-Match": request.headers.get("If-None-Match") || "",
+        },
+      }).catch((error) => {
         console.log("Error fetching og:image", error);
       })
     : undefined;
